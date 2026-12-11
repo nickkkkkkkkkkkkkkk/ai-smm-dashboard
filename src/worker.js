@@ -35,6 +35,7 @@ export default {
       if (url.pathname === '/api/tiktok') return json(await load(env));
       if (url.pathname === '/api/data') return json({ ...(await repoData()), tiktok: await load(env), instagram: await igLoad(env), youtube: await ytLoad(env), whop: await whopLoad(env), feed: await feedLoad(env) });
       if (url.pathname === '/api/whop' && req.method === 'POST') return await whopSave(req, env);
+      if (url.pathname === '/api/agents') return json(await agentsLoad(env));
     } catch (e) {
       return text(`Something went wrong: ${e.message}`, 502);
     }
@@ -431,15 +432,28 @@ async function snapshot(env, t, i, y) {
   for (const [id, v] of Object.entries(y.videos)) add(`v:youtube:${id}`, v.views || 0, { kind: 'views', platform: 'youtube', account: who(y, v.channel_id, 'id'), title: clip(v.title), url: v.url });
   const cur = { at: new Date().toISOString(), nums, info };
   await env.HQ.put('cur', JSON.stringify(cur));
+  // 'hist' only changes once an hour, so it is written only then (KV free plan: 1,000 writes a day).
   const hist = ((await env.HQ.get('hist', 'json')) || []).filter(h => Date.now() - Date.parse(h.at) < 25 * 3600e3);
-  if (!hist.length || Date.now() - Date.parse(hist[hist.length - 1].at) >= 3600e3) hist.push({ at: cur.at, nums });
-  await env.HQ.put('hist', JSON.stringify(hist));
+  if (!hist.length || Date.now() - Date.parse(hist[hist.length - 1].at) >= 3600e3) {
+    hist.push({ at: cur.at, nums });
+    await env.HQ.put('hist', JSON.stringify(hist));
+  }
 }
 // The oldest hourly copy still inside 24 hours (or the oldest there is, early on).
 async function feedLoad(env) {
   const hist = (await env.HQ.get('hist', 'json')) || [];
   const seen = hist.find(h => Date.now() - Date.parse(h.at) <= 24 * 3600e3) || hist[0] || null;
   return { cur: await env.HQ.get('cur', 'json'), seen };
+}
+
+// Agent board (/agents.html): KV key 'agents', written by /mnt/project-files/agents/status.py at the start and end
+// of every scheduled agent run. Kept in memory for 15 s so open phones polling it cost few KV reads.
+let agentsCache = null;
+async function agentsLoad(env) {
+  if (agentsCache && Date.now() - agentsCache.at < 15e3) return agentsCache.data;
+  const data = (await env.HQ.get('agents', 'json')) || { agents: {}, events: [] };
+  agentsCache = { at: Date.now(), data };
+  return data;
 }
 
 // Whop payouts, logged by hand on the dashboard (Whop has no public earnings feed). KV key 'whop'.
